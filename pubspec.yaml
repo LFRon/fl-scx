@@ -42,7 +42,7 @@ dependencies:
     git:
       url: https://github.com/LFRon/yaru.dart-fix.git
       ref: main
-  nativeapi: ^0.5.2
+  nativeapi: ^0.6.1
   dbus: ^0.8.0
   get: ^4.7.3
   internet_connection_checker_plus: ^3.1.2

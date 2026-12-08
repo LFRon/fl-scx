@@ -6,7 +6,6 @@ import 'package:fl_scx/backend/config/loader_config.dart';
 import 'package:fl_scx/backend/models/mode_args.dart';
 import 'package:fl_scx/backend/models/sched_mode.dart';
 import 'package:fl_scx/backend/models/scx_snapshot.dart';
-import 'package:fl_scx/backend/system/distro_info.dart';
 import 'package:fl_scx/backend/system/privileged_helper.dart';
 import 'package:fl_scx/backend/system/scx_control_service.dart';
 import 'package:fl_scx/backend/system/scx_detection.dart';
@@ -318,26 +317,6 @@ auto_mode = ["--autopilot"]
     });
   });
 
-  group('DistroInfo', () {
-    test('parseOsReleaseId 解析并去除引号', () {
-      expect(DistroInfo.parseOsReleaseId('ID=deepin\nNAME=Deepin\n'), 'deepin');
-      expect(DistroInfo.parseOsReleaseId('ID="deepin"\n'), 'deepin');
-      expect(DistroInfo.parseOsReleaseId("ID='deepin'\n"), 'deepin');
-      expect(DistroInfo.parseOsReleaseId('NAME=Deepin\n'), isNull);
-    });
-
-    test('aptCheckSupportedForId 仅支持 Ubuntu/Debian/deepin', () {
-      expect(DistroInfo.aptCheckSupportedForId('deepin'), isTrue);
-      expect(DistroInfo.aptCheckSupportedForId('ubuntu'), isTrue);
-      expect(DistroInfo.aptCheckSupportedForId('Debian'), isTrue);
-      expect(DistroInfo.aptCheckSupportedForId('fedora'), isFalse);
-      expect(DistroInfo.aptCheckSupportedForId('arch'), isFalse);
-      expect(DistroInfo.aptCheckSupportedForId('linuxmint'), isFalse);
-      expect(DistroInfo.aptCheckSupportedForId(''), isFalse);
-      expect(DistroInfo.aptCheckSupportedForId(null), isFalse);
-    });
-  });
-
   group('ScxDetection', () {
     test('isInstalled 需要 scx-loader 与至少一个调度器', () async {
       final dir = await Directory.systemTemp.createTemp('fl_scx_detect_test');
@@ -397,27 +376,6 @@ auto_mode = ["--autopilot"]
     });
   });
 
-  group('ScxDetection dpkg 状态', () {
-    test('dpkgPackageInstalled 解析安装状态', () {
-      const status = '''
-Package: scx-scheds
-Status: install ok installed
-Version: 1.1.3-2
-
-Package: scx-loader
-Status: deinstall ok config-files
-Version: 1.1.3-1
-
-Package: other
-Status: install ok installed
-''';
-      expect(ScxDetection.dpkgPackageInstalled(status, 'scx-scheds'), isTrue);
-      expect(ScxDetection.dpkgPackageInstalled(status, 'scx-loader'), isFalse);
-      expect(ScxDetection.dpkgPackageInstalled(status, 'other'), isTrue);
-      expect(ScxDetection.dpkgPackageInstalled(status, 'missing'), isFalse);
-    });
-  });
-
   group('SystemdController', () {
     test('parseShowOutput 解析 systemctl show 输出', () {
       final state = SystemdController.parseShowOutput(
@@ -445,46 +403,8 @@ Status: install ok installed
   });
 
   group('ScxUpdateService 更新检查', () {
-    const dpkgStatus = '''
-Package: scx-scheds
-Status: install ok installed
-Version: 1.1.3-2
-
-Package: scx-loader
-Status: deinstall ok config-files
-Version: 1.1.3-1
-
-Package: other
-Status: install ok installed
-''';
-
-    test('resolveSetup 系统源优先，再看 cargo，否则未知', () {
-      expect(
-        ScxUpdateService.resolveSetup(
-          repoPackagesInstalled: true,
-          cargoEvidence: true,
-        ),
-        ScxSetupKind.systemRepo,
-      );
-      expect(
-        ScxUpdateService.resolveSetup(
-          repoPackagesInstalled: false,
-          cargoEvidence: true,
-        ),
-        ScxSetupKind.cargo,
-      );
-      expect(
-        ScxUpdateService.resolveSetup(
-          repoPackagesInstalled: false,
-          cargoEvidence: false,
-        ),
-        ScxSetupKind.unknown,
-      );
-    });
-
     test('hasUpdate 反映组件状态', () {
       const outdated = ScxUpdateReport(
-        setup: ScxSetupKind.cargo,
         components: [
           ScxComponentCheck(
             name: 'scx_loader',
@@ -495,28 +415,17 @@ Status: install ok installed
         ],
       );
       const current = ScxUpdateReport(
-        setup: ScxSetupKind.systemRepo,
         components: [
           ScxComponentCheck(
-            name: 'scx-scheds',
-            installedVersion: '1.1.4-1',
-            latestVersion: '1.1.4-1',
+            name: 'scx_loader',
+            installedVersion: '1.1.4',
+            latestVersion: '1.1.4',
             state: ScxVersionState.upToDate,
           ),
         ],
       );
       expect(outdated.hasUpdate, isTrue);
-      expect(outdated.cargoUserLevel, isFalse);
       expect(current.hasUpdate, isFalse);
-    });
-
-    test('dpkgPackageVersion 读取已安装版本', () {
-      expect(
-        ScxDetection.dpkgPackageVersion(dpkgStatus, 'scx-scheds'),
-        '1.1.3-2',
-      );
-      expect(ScxDetection.dpkgPackageVersion(dpkgStatus, 'scx-loader'), isNull);
-      expect(ScxDetection.dpkgPackageVersion(dpkgStatus, 'missing'), isNull);
     });
 
     test('compareScxVersions 兼容打包版本与 crate 版本', () {
@@ -566,40 +475,6 @@ Status: install ok installed
         ScxUpdateService.versionState('1.1.4', null),
         ScxVersionState.unknown,
       );
-    });
-
-    test('parseAptCachePolicy 解析候选项与 (none)', () {
-      const output = '''
-scx-scheds:
-  Installed: 1.1.4-1
-  Candidate: 1.1.4-1
-  Version table:
- *** 1.1.4-1 999
-        999 https://example.com/repo Packages
-        100 /var/lib/dpkg/status
-scx-loader:
-  Installed: (none)
-  Candidate: (none)
-  Version table:
-''';
-      final candidates = ScxUpdateService.parseAptCachePolicy(output);
-      expect(candidates['scx-scheds'], '1.1.4-1');
-      expect(candidates['scx-loader'], isNull);
-    });
-
-    test('parseCargoInstallList 解析 crate 与版本', () {
-      const output = '''
-scx_loader v1.1.3:
-    scx_loader
-scx_lavd v1.1.4:
-    scx_lavd
-ripgrep v14.1.1:
-    rg
-''';
-      final versions = ScxUpdateService.parseCargoInstallList(output);
-      expect(versions['scx_loader'], '1.1.3');
-      expect(versions['scx_lavd'], '1.1.4');
-      expect(versions['ripgrep'], '14.1.1');
     });
 
     test('sparseIndexPath 按名字长度生成索引路径', () {

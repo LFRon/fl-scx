@@ -44,7 +44,7 @@ const homeSections = <HomeSection>[
     icon: YaruIcons.update_available,
     selectedIcon: YaruIcons.update_available_filled,
     title: '更新',
-    subtitle: '安装方式与版本检查',
+    subtitle: '组件版本检查',
   ),
 ];
 

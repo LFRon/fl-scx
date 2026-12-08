@@ -8,10 +8,10 @@ import '../../widgets/button_styles.dart';
 import '../../widgets/status_chip.dart';
 import 'update_controller.dart';
 
-/// 更新检查页：展示 scx 的安装方式，并比对软件源 / crates.io 的可用版本。
+/// 更新检查页：读取已安装二进制版本，并与 crates.io 的最新版本比对。
 ///
-/// 本应用只负责检查版本，不负责安装或更新 scx / scx-loader；发现更新时
-/// 仅提示用户通过系统包管理器或 cargo 手动升级。
+/// 不判断安装方式或来源（系统包、COPR、AUR、cargo 等均可）；本应用只
+/// 负责检查版本，不负责安装或更新 scx / scx-loader。
 class UpdatePage extends StatefulWidget {
   const UpdatePage({super.key});
 
@@ -85,50 +85,32 @@ class _UpdatePageState extends State<UpdatePage> {
                   ),
                 ),
               )
-            else ...[
+            else
               YaruSection(
-                headline: const Text('安装方式'),
-                child: YaruListTile(
-                  leading: Icon(_methodIcon(report.setup)),
-                  title: const Text('安装方式'),
-                  subtitle: Text(_methodHint(report.setup)),
-                  trailing: StatusChip(
-                    label: _methodLabel(report.setup),
-                    color: report.setup == ScxSetupKind.unknown
-                        ? theme.colorScheme.outline
-                        : theme.colorScheme.primary,
-                  ),
-                ),
-              ),
-              if (report.setup != ScxSetupKind.unknown) ...[
-                const SizedBox(height: 16),
-                YaruSection(
-                  headline: const Text('版本检查'),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final component in report.components)
-                        YaruListTile(
-                          leading: Icon(_componentIcon(component.name)),
-                          title: Text(_componentLabel(component.name)),
-                          subtitle: Text(_versionText(report, component)),
-                          trailing: _stateChip(context, component.state),
-                        ),
-                      if (report.note != null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                          child: Text(
-                            report.note!,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
+                headline: const Text('版本检查'),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final component in report.components)
+                      YaruListTile(
+                        leading: Icon(_componentIcon(component.name)),
+                        title: Text(_componentLabel(component.name)),
+                        subtitle: Text(_versionText(component)),
+                        trailing: _stateChip(context, component.state),
+                      ),
+                    if (report.note != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                        child: Text(
+                          report.note!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
-              ],
-            ],
+              ),
           ],
         );
       }),
@@ -142,31 +124,8 @@ class _UpdatePageState extends State<UpdatePage> {
         builder: (_) => _ManualUpdateDialog(report: report),
       );
 
-  /// 安装方式图标。
-  IconData _methodIcon(ScxSetupKind kind) => switch (kind) {
-    ScxSetupKind.systemRepo => YaruIcons.download,
-    ScxSetupKind.cargo => YaruIcons.terminal,
-    ScxSetupKind.unknown => YaruIcons.question,
-  };
-
-  /// 安装方式标签。
-  String _methodLabel(ScxSetupKind kind) => switch (kind) {
-    ScxSetupKind.systemRepo => '系统源安装',
-    ScxSetupKind.cargo => '通过 cargo 安装',
-    ScxSetupKind.unknown => '未知',
-  };
-
-  /// 安装方式说明。
-  String _methodHint(ScxSetupKind kind) => switch (kind) {
-    ScxSetupKind.systemRepo => '由系统软件包安装（scx-scheds、scx-loader），升级请通过系统软件源进行。',
-    ScxSetupKind.cargo => '由 cargo 编译安装（crates.io）；本应用只检查版本，不执行安装或更新。',
-    ScxSetupKind.unknown => '未能识别 scx 的安装方式，无法自动检查更新。',
-  };
-
-  /// 组件名称（软件包 / crate）对应的中文说明。
+  /// 组件名称对应的中文说明。
   String _componentLabel(String name) => switch (name) {
-    'scx-scheds' => '调度器套件（scx-scheds）',
-    'scx-loader' => '加载器（scx-loader）',
     'scx_loader' => '加载器（scx_loader）',
     'scx_lavd' => '调度器（scx_lavd）',
     'scxctl' => '命令行工具（scxctl）',
@@ -175,20 +134,17 @@ class _UpdatePageState extends State<UpdatePage> {
 
   /// 组件图标。
   IconData _componentIcon(String name) => switch (name) {
-    'scx-scheds' || 'scx_lavd' => YaruIcons.ordered_list_new,
-    'scx-loader' || 'scx_loader' => YaruIcons.gear,
+    'scx_lavd' => YaruIcons.ordered_list_new,
+    'scx_loader' => YaruIcons.gear,
     'scxctl' => YaruIcons.terminal,
     _ => YaruIcons.download,
   };
 
-  /// 版本明细行：已安装版本与可用最新版本。
-  String _versionText(ScxUpdateReport report, ScxComponentCheck component) {
-    final latestLabel = report.setup == ScxSetupKind.systemRepo
-        ? '软件源最新'
-        : 'crates.io 最新';
+  /// 版本明细行：已安装版本与 crates.io 最新版本。
+  String _versionText(ScxComponentCheck component) {
     final installed = component.installedVersion ?? '未知';
     final latest = component.latestVersion ?? '未知';
-    return '已安装 $installed · $latestLabel $latest';
+    return '已安装 $installed · crates.io 最新 $latest';
   }
 
   /// 版本状态标签。
@@ -226,7 +182,6 @@ class _ManualUpdateDialog extends StatelessWidget {
           '${component.name}（${component.installedVersion} → '
               '${component.latestVersion}）',
     ];
-    final isCargo = report.setup == ScxSetupKind.cargo;
     final width = MediaQuery.sizeOf(context).width;
     final contentWidth = width < 760 ? width - 120 : 680.0;
 
@@ -260,27 +215,12 @@ class _ManualUpdateDialog extends StatelessWidget {
                     'sudo systemctl stop scx_loader',
                   ],
                 ),
-                _GuideSection(
-                  title: isCargo ? '2. 通过 cargo 更新' : '2. 通过系统软件源更新',
-                  description: isCargo
-                      ? (report.cargoUserLevel
-                            ? '当前检测到用户级 cargo 安装（~/.cargo/bin）。如果 scx_loader '
-                                  '由系统服务启动，它通常使用 /usr/bin 下的系统级二进制，'
-                                  '仅更新用户级安装不会影响该服务。'
-                            : '当前检测到系统级 cargo 安装，更新后会写入 /usr/bin。')
-                      : '当前是系统软件包安装，请使用系统包管理器升级；'
-                            '不要再用 cargo 覆盖同一批系统文件。',
-                  commands: isCargo
-                      ? [
-                          report.cargoUserLevel
-                              ? 'cargo install --force ${ScxUpdateService.cargoCrates.join(' ')}'
-                              : 'sudo cargo install --force --root /usr '
-                                    '${ScxUpdateService.cargoCrates.join(' ')}',
-                        ]
-                      : const [
-                          'sudo apt update',
-                          'sudo apt install --only-upgrade scx-scheds scx-loader',
-                        ],
+                const _GuideSection(
+                  title: '2. 使用你的实际安装来源升级',
+                  description:
+                      '本应用不判断安装方式或来源。请使用你实际使用的来源升级：'
+                      '系统包管理器、Fedora COPR、AUR、cargo 或手动编译均可；'
+                      '不要混用不同来源覆盖同一批文件。',
                 ),
                 _GuideSection(
                   title: '3. 重启服务',
@@ -320,8 +260,8 @@ class _ManualUpdateDialog extends StatelessWidget {
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
-                    '注意：不要混用系统包与 cargo 安装。系统源安装请只用系统包管理器，'
-                    'cargo 安装也不要手工删除系统包文件。',
+                    '注意：本应用不判断安装来源，也不会执行升级。请始终使用你原来的'
+                    '安装来源，避免不同来源的文件互相覆盖。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onErrorContainer,
                     ),

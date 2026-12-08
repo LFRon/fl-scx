@@ -2,7 +2,7 @@ import 'package:get/get.dart';
 
 import '../../backend/system/scx_update_service.dart';
 
-/// 更新检查页状态：识别安装方式并比对可用版本。
+/// 更新检查页状态：比对已安装组件与 crates.io 的可用版本。
 class UpdateController extends GetxController {
   UpdateController({ScxUpdateService? service})
     : _service = service ?? ScxUpdateService();

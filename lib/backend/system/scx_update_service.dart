@@ -1,21 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'distro_info.dart';
 import 'scx_detection.dart';
-
-/// scx 的安装方式（更新检查视角的识别结果）。
-enum ScxSetupKind {
-  /// 由系统软件包管理器安装（dpkg 中的 scx-scheds 与 scx-loader，
-  /// 不针对具体仓库做特判）。
-  systemRepo,
-
-  /// 经 cargo 编译安装（crates.io）。
-  cargo,
-
-  /// 无法识别安装方式。
-  unknown,
-}
 
 /// 单个组件的版本检查状态。
 enum ScxVersionState {
@@ -29,7 +15,7 @@ enum ScxVersionState {
   unknown,
 }
 
-/// 单个组件（软件包 / crate）的版本检查结果。
+/// 单个组件（crate）的版本检查结果。
 class ScxComponentCheck {
   const ScxComponentCheck({
     required this.name,
@@ -38,13 +24,13 @@ class ScxComponentCheck {
     this.state = ScxVersionState.unknown,
   });
 
-  /// 软件包名或 crate 名（如 `scx-scheds`、`scx_loader`）。
+  /// crate 名（如 `scx_loader`）。
   final String name;
 
   /// 已安装版本（无法读取时为 null）。
   final String? installedVersion;
 
-  /// 软件源 / crates.io 中的最新版本（无法读取时为 null）。
+  /// crates.io 中的最新版本（无法读取时为 null）。
   final String? latestVersion;
 
   final ScxVersionState state;
@@ -52,289 +38,58 @@ class ScxComponentCheck {
 
 /// 一次更新检查的完整结果。
 class ScxUpdateReport {
-  const ScxUpdateReport({
-    required this.setup,
-    this.components = const [],
-    this.note,
-    this.cargoUserLevel = false,
-  });
-
-  final ScxSetupKind setup;
+  const ScxUpdateReport({this.components = const [], this.note});
 
   final List<ScxComponentCheck> components;
 
-  /// 附加说明（如软件源索引刷新失败、crates.io 不可达等）。
+  /// 附加说明（如未找到二进制、crates.io 不可达等）。
   final String? note;
-
-  /// cargo 安装是否为用户级（`cargo install --list` 可见，即安装在
-  /// ~/.cargo 下），仅用于提示当前安装位置。
-  final bool cargoUserLevel;
 
   /// 是否存在任一组件可更新。
   bool get hasUpdate =>
       components.any((c) => c.state == ScxVersionState.updateAvailable);
 }
 
-/// scx / scx-loader 的安装方式识别与更新检查。
+/// 基于已安装二进制与 crates.io 的版本检查。
 ///
-/// - 系统源安装（仅 Ubuntu / Debian / deepin 发行版检查：dpkg 中
-///   scx-scheds 与 scx-loader 均为已安装状态；其它发行版一律跳过该方式）：
-///   以免 root 的方式把软件源索引刷新到用户缓存目录（apt 的
-///   `Dir::State::Lists` / `Dir::Cache` 重定向），再用 apt-cache 读取
-///   候选版本，与 dpkg 记录的已安装版本比对；
-/// - cargo 安装：读取 `cargo install --list`（或二进制 `--version`）中的
-///   已装版本，与 crates.io 上的最新稳定版本比对（优先 rsproxy 镜像的
-///   sparse 索引，失败后回退官方 API）；
-/// - 都无法识别时返回 [ScxSetupKind.unknown]，不做版本比对。
+/// 不判断安装方式或来源：系统包、Fedora COPR、AUR、cargo 或手动编译
+/// 只要二进制位于搜索目录中即可参与检查。
 class ScxUpdateService {
-  /// cargo 场景兜底检查的 crate（cargo install --list 读不到时）。
-  static const cargoCrates = <String>['scx_loader', 'scx_lavd', 'scxctl'];
+  /// 检查的组件（crate / 二进制名一致）。
+  static const managedComponents = <String>['scx_loader', 'scx_lavd', 'scxctl'];
 
-  static const _aptGet = '/usr/bin/apt-get';
-  static const _aptCache = '/usr/bin/apt-cache';
-
-  /// 免 root 刷新软件源索引的等待上限。
-  static const _refreshTimeout = Duration(minutes: 3);
-
-  static const _queryTimeout = Duration(seconds: 30);
   static const _httpTimeout = Duration(seconds: 20);
   static const _userAgent = 'fl-scx-update-check';
 
   /// 执行一次更新检查；[onProgress] 回传阶段文本。
   Future<ScxUpdateReport> check({void Function(String)? onProgress}) async {
-    onProgress?.call('正在识别安装方式…');
-    final setup = await detectSetup();
-    return switch (setup) {
-      ScxSetupKind.systemRepo => _checkSystemRepo(onProgress: onProgress),
-      ScxSetupKind.cargo => _checkCargo(onProgress: onProgress),
-      ScxSetupKind.unknown => const ScxUpdateReport(
-        setup: ScxSetupKind.unknown,
-      ),
-    };
-  }
-
-  /// 识别安装方式：系统源（仅 Ubuntu/Debian/deepin，dpkg 两个包都装）
-  /// → cargo → 未知。
-  Future<ScxSetupKind> detectSetup() async {
-    var repoInstalled = false;
-    if (await DistroInfo.aptCheckSupported()) {
-      final text = await _readDpkgStatus();
-      repoInstalled =
-          text != null &&
-          ScxDetection.aptPackages.every(
-            (pkg) => ScxDetection.dpkgPackageInstalled(text, pkg),
-          );
-    }
-    final cargoEvidence = repoInstalled ? false : await _hasCargoEvidence();
-    return resolveSetup(
-      repoPackagesInstalled: repoInstalled,
-      cargoEvidence: cargoEvidence,
-    );
-  }
-
-  /// 按“系统源优先、其次 cargo、否则未知”的规则确定安装方式。
-  static ScxSetupKind resolveSetup({
-    required bool repoPackagesInstalled,
-    required bool cargoEvidence,
-  }) {
-    if (repoPackagesInstalled) {
-      return ScxSetupKind.systemRepo;
-    }
-    if (cargoEvidence) {
-      return ScxSetupKind.cargo;
-    }
-    return ScxSetupKind.unknown;
-  }
-
-  // ── 系统源安装 ──────────────────────────────────────────────────────
-
-  Future<ScxUpdateReport> _checkSystemRepo({
-    required void Function(String)? onProgress,
-  }) async {
-    final dpkgText = await _readDpkgStatus();
-    final aptDir = _aptDir();
-    onProgress?.call('正在以免 root 方式刷新软件源索引…');
-    final refreshed = await _refreshAptLists(aptDir);
-    onProgress?.call('正在读取软件源中的可用版本…');
-    final candidates = await _aptCandidates(
-      listsDir: refreshed ? aptDir : null,
-    );
-    final components = <ScxComponentCheck>[
-      for (final pkg in ScxDetection.aptPackages)
-        buildComponent(
-          name: pkg,
-          installed: dpkgText == null
-              ? null
-              : ScxDetection.dpkgPackageVersion(dpkgText, pkg),
-          latest: candidates[pkg],
-        ),
-    ];
-    return ScxUpdateReport(
-      setup: ScxSetupKind.systemRepo,
-      components: components,
-      note: refreshed ? null : '软件源索引刷新失败，使用本地缓存的版本信息。',
-    );
-  }
-
-  /// 免 root 的索引目录：`~/.cache/fl_scx/apt/{lists,cache}`。
-  static Directory _aptDir() {
-    final home = Platform.environment['HOME'];
-    final base = home == null || home.isEmpty
-        ? '${Directory.systemTemp.path}/fl_scx'
-        : '$home/.cache/fl_scx';
-    return Directory('$base/apt');
-  }
-
-  /// 以当前用户身份把软件源索引刷新到 [_aptDir]（不触碰系统目录）。
-  Future<bool> _refreshAptLists(Directory aptDir) async {
-    try {
-      Directory('${aptDir.path}/lists/partial').createSync(recursive: true);
-      Directory('${aptDir.path}/cache/partial').createSync(recursive: true);
-      final result = await Process.run(
-        _aptGet,
-        [
-          'update',
-          '-o',
-          'Debug::NoLocking=1',
-          '-o',
-          'Dir::State::Lists=${aptDir.path}/lists',
-          '-o',
-          'Dir::Cache=${aptDir.path}/cache',
-        ],
-        environment: {'LC_ALL': 'C'},
-      ).timeout(_refreshTimeout);
-      return result.exitCode == 0;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// 读取软件包候选版本；[listsDir] 为 null 时使用系统索引（可能较旧）。
-  Future<Map<String, String?>> _aptCandidates({Directory? listsDir}) async {
-    final args = <String>[
-      if (listsDir != null) ...[
-        '-o',
-        'Debug::NoLocking=1',
-        '-o',
-        'Dir::State::Lists=${listsDir.path}',
-        '-o',
-        'Dir::Cache=${listsDir.parent.path}/cache',
-      ],
-      'policy',
-      ...ScxDetection.aptPackages,
-    ];
-    try {
-      final result = await Process.run(
-        _aptCache,
-        args,
-        environment: {'LC_ALL': 'C'},
-      ).timeout(_queryTimeout);
-      if (result.exitCode != 0) {
-        return const {};
-      }
-      return parseAptCachePolicy(result.stdout.toString());
-    } catch (_) {
-      return const {};
-    }
-  }
-
-  // ── cargo 安装 ──────────────────────────────────────────────────────
-
-  Future<ScxUpdateReport> _checkCargo({
-    required void Function(String)? onProgress,
-  }) async {
     onProgress?.call('正在读取已安装的版本…');
-    final listed = await _cargoInstallList();
-    // `cargo install --list` 只反映当前用户 CARGO_HOME 下的安装：
-    // 读到 scx_* crate 即用户级安装，否则按二进制回退（多为系统级安装）。
-    final userLevel = listed.keys.any((name) => name.startsWith('scx_'));
-    final installed = userLevel
-        ? <String, String>{
-            for (final entry in listed.entries)
-              if (entry.key.startsWith('scx_')) entry.key: entry.value,
-          }
-        : await _binaryVersions(cargoCrates);
+    final installed = await _binaryVersions(managedComponents);
+    if (installed.isEmpty) {
+      return const ScxUpdateReport(
+        note: '未找到 scx_loader、scx_lavd 或 scxctl 可执行文件。',
+      );
+    }
+
     onProgress?.call('正在查询 crates.io 最新版本…');
-    final names = installed.isNotEmpty
-        ? installed.keys.toList()
-        : List.of(cargoCrates);
-    final latest = await _fetchLatestCrateVersions(names);
+    final latest = await _fetchLatestCrateVersions(installed.keys.toList());
     final components = <ScxComponentCheck>[
-      for (final name in names)
+      for (final entry in installed.entries)
         buildComponent(
-          name: name,
-          installed: installed[name],
-          latest: latest[name],
+          name: entry.key,
+          installed: entry.value,
+          latest: latest[entry.key],
         ),
     ];
     return ScxUpdateReport(
-      setup: ScxSetupKind.cargo,
       components: components,
-      cargoUserLevel: userLevel,
-      note: latest.values.every((v) => v == null)
+      note: latest.values.every((value) => value == null)
           ? '无法连接 crates.io（含国内镜像），请检查网络后重试。'
           : null,
     );
   }
 
-  /// 是否存在 cargo 安装的迹象：可执行文件存在，或 cargo 记录里有 scx_*。
-  ///
-  /// cargo 安装常以 `--root /usr` 写入 /usr/bin（dpkg 不认领），
-  /// 因此二进制存在但系统源未安装时按 cargo 处理。
-  Future<bool> _hasCargoEvidence() async {
-    const binaries = <String>[
-      ...ScxDetection.schedulerNames,
-      ...ScxDetection.loaderNames,
-    ];
-    if (ScxDetection.hasAnyBinary(ScxDetection.searchDirs(), binaries)) {
-      return true;
-    }
-    final listed = await _cargoInstallList();
-    return listed.keys.any((name) => name.startsWith('scx_'));
-  }
-
-  Future<Map<String, String>> _cargoInstallList() async {
-    final cargo = _findCargo();
-    if (cargo == null) {
-      return const {};
-    }
-    try {
-      final result = await Process.run(
-        cargo,
-        ['install', '--list'],
-        environment: {'LC_ALL': 'C'},
-      ).timeout(const Duration(seconds: 20));
-      if (result.exitCode != 0) {
-        return const {};
-      }
-      return parseCargoInstallList(result.stdout.toString());
-    } catch (_) {
-      return const {};
-    }
-  }
-
-  /// 依次从 ~/.cargo/bin 与 PATH 中查找 cargo。
-  static String? _findCargo() {
-    final home = Platform.environment['HOME'];
-    if (home != null && home.isNotEmpty) {
-      final path = '$home/.cargo/bin/cargo';
-      if (File(path).existsSync()) {
-        return path;
-      }
-    }
-    for (final dir in (Platform.environment['PATH'] ?? '').split(':')) {
-      if (dir.isEmpty) {
-        continue;
-      }
-      final path = '$dir/cargo';
-      if (File(path).existsSync()) {
-        return path;
-      }
-    }
-    return null;
-  }
-
-  /// 尝试用二进制 `--version` 读取版本（系统级 cargo 安装场景）。
+  /// 尝试用二进制 `--version` 读取已安装版本。
   Future<Map<String, String>> _binaryVersions(List<String> names) async {
     final result = <String, String>{};
     for (final name in names) {
@@ -414,14 +169,6 @@ class ScxUpdateService {
     }
   }
 
-  Future<String?> _readDpkgStatus() async {
-    try {
-      return await File(ScxDetection.dpkgStatusPath).readAsString();
-    } on FileSystemException {
-      return null;
-    }
-  }
-
   // ── 解析与比对（纯函数，供测试） ────────────────────────────────────
 
   static ScxComponentCheck buildComponent({
@@ -481,41 +228,6 @@ class ScxUpdateService {
       );
     }
     return parts;
-  }
-
-  /// 解析 `apt-cache policy`（LC_ALL=C）输出中每个包的候选版本。
-  static Map<String, String?> parseAptCachePolicy(String output) {
-    final result = <String, String?>{};
-    String? current;
-    for (final rawLine in output.split('\n')) {
-      final line = rawLine.trimRight();
-      if (line.isEmpty) {
-        continue;
-      }
-      if (!line.startsWith(' ') && line.endsWith(':')) {
-        current = line.substring(0, line.length - 1);
-        continue;
-      }
-      if (current == null) {
-        continue;
-      }
-      final trimmed = line.trimLeft();
-      if (trimmed.startsWith('Candidate:')) {
-        final value = trimmed.substring('Candidate:'.length).trim();
-        result[current] = value == '(none)' ? null : value;
-      }
-    }
-    return result;
-  }
-
-  /// 解析 `cargo install --list` 输出中的 crate 及版本（`name v1.2.3:`）。
-  static Map<String, String> parseCargoInstallList(String output) {
-    final result = <String, String>{};
-    final pattern = RegExp(r'^(\S+) v(\S+):$', multiLine: true);
-    for (final match in pattern.allMatches(output)) {
-      result[match.group(1)!] = match.group(2)!;
-    }
-    return result;
   }
 
   /// sparse 索引路径（crate 名均为小写）。

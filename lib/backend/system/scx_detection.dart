@@ -31,12 +31,6 @@ class ScxDetection {
   /// 二进制候选目录。
   static const binaryDirs = <String>['/usr/bin', '/usr/local/bin'];
 
-  /// apt 安装的软件包。
-  static const aptPackages = <String>['scx-scheds', 'scx-loader'];
-
-  /// dpkg 状态库路径（世界可读，无需授权即可读取）。
-  static const dpkgStatusPath = '/var/lib/dpkg/status';
-
   /// 二进制查找目录（含用户级 cargo 安装位置）。
   static List<String> searchDirs() {
     final dirs = <String>[...binaryDirs];
@@ -68,50 +62,5 @@ class ScxDetection {
     final search = dirs ?? searchDirs();
     final loader = daemonAvailable || hasAnyBinary(search, loaderNames);
     return loader && hasAnyBinary(search, schedulerNames);
-  }
-
-  /// 判断 dpkg 状态文本中 [package] 是否已正确安装
-  /// （`Status: install ok installed`）。
-  static bool dpkgPackageInstalled(String dpkgStatusText, String package) {
-    for (final block in dpkgStatusText.split('\n\n')) {
-      String? name;
-      var installed = false;
-      for (final line in block.split('\n')) {
-        if (line.startsWith('Package: ')) {
-          name = line.substring('Package: '.length).trim();
-        } else if (line.startsWith('Status: ')) {
-          installed =
-              line.substring('Status: '.length).trim() ==
-              'install ok installed';
-        }
-      }
-      if (name == package) {
-        return installed;
-      }
-    }
-    return false;
-  }
-
-  /// 判断 dpkg 状态文本中 [package] 已安装时的版本号；
-  /// 未安装或缺少 Version 字段时返回 null。
-  static String? dpkgPackageVersion(String dpkgStatusText, String package) {
-    for (final block in dpkgStatusText.split('\n\n')) {
-      String? name;
-      String? status;
-      String? version;
-      for (final line in block.split('\n')) {
-        if (line.startsWith('Package: ')) {
-          name = line.substring('Package: '.length).trim();
-        } else if (line.startsWith('Status: ')) {
-          status = line.substring('Status: '.length).trim();
-        } else if (line.startsWith('Version: ')) {
-          version = line.substring('Version: '.length).trim();
-        }
-      }
-      if (name == package) {
-        return status == 'install ok installed' ? version : null;
-      }
-    }
-    return null;
   }
 }

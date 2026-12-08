@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../pages/about/about_page.dart';
 import '../pages/schedulers/schedulers_page.dart';

@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:get/get.dart';
 import 'package:yaru/yaru.dart';
 
+import 'app/app_bindings.dart';
 import 'app/fl_scx_app.dart';
 import 'app/fl_scx_binding.dart';
 import 'backend/app_state.dart';
@@ -21,6 +22,9 @@ Future<void> main() async {
   // “scx 不可用”的瞬时状态，进入调度器页也不再需要现加载。
   final appState = Get.put<ScxAppState>(ScxAppState(), permanent: true);
   await appState.preload();
+
+  // MaterialApp 不再承担 GetX 的 initialBinding，需在 runApp 前完成注入。
+  AppBindings().dependencies();
 
   runApp(const FlScxApp());
 }

@@ -1,10 +1,8 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:yaru/yaru.dart';
 
 import '../pages/home/home_page.dart';
-import 'app_bindings.dart';
 import 'app_font.dart';
 import 'startup_warmup.dart';
 
@@ -92,7 +90,7 @@ class FlScxApp extends StatelessWidget {
         return YaruTitleBarTheme(
           // 窗口控制按钮组：收紧按钮之间的间距（Yaru 默认 14）。
           data: const YaruTitleBarThemeData(buttonSpacing: 10),
-          child: GetMaterialApp(
+          child: MaterialApp(
             title: 'SCX 调度管理器',
             debugShowCheckedModeBanner: false,
             theme: _yaruTheme(variant: variant, dark: false),
@@ -107,7 +105,6 @@ class FlScxApp extends StatelessWidget {
               dark: true,
               highContrast: true,
             ),
-            initialBinding: AppBindings(),
             scrollBehavior: const MaterialScrollBehavior().copyWith(
               dragDevices: {
                 PointerDeviceKind.mouse,

@@ -1,9 +1,8 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'distro_info.dart';
-import 'scx_installation.dart';
+import 'scx_detection.dart';
 
 /// scx 的安装方式（更新检查视角的识别结果）。
 enum ScxSetupKind {
@@ -68,7 +67,7 @@ class ScxUpdateReport {
   final String? note;
 
   /// cargo 安装是否为用户级（`cargo install --list` 可见，即安装在
-  /// ~/.cargo 下）：为 true 时覆盖更新走用户身份，无需管理员授权。
+  /// ~/.cargo 下），仅用于提示当前安装位置。
   final bool cargoUserLevel;
 
   /// 是否存在任一组件可更新。
@@ -101,9 +100,6 @@ class ScxUpdateService {
   static const _httpTimeout = Duration(seconds: 20);
   static const _userAgent = 'fl-scx-update-check';
 
-  /// 用户级 cargo 覆盖更新的等待上限（编译可能较久）。
-  static const _cargoUpdateTimeout = Duration(minutes: 60);
-
   /// 执行一次更新检查；[onProgress] 回传阶段文本。
   Future<ScxUpdateReport> check({void Function(String)? onProgress}) async {
     onProgress?.call('正在识别安装方式…');
@@ -125,8 +121,8 @@ class ScxUpdateService {
       final text = await _readDpkgStatus();
       repoInstalled =
           text != null &&
-          ScxInstallationService.aptPackages.every(
-            (pkg) => ScxInstallationService.dpkgPackageInstalled(text, pkg),
+          ScxDetection.aptPackages.every(
+            (pkg) => ScxDetection.dpkgPackageInstalled(text, pkg),
           );
     }
     final cargoEvidence = repoInstalled ? false : await _hasCargoEvidence();
@@ -164,12 +160,12 @@ class ScxUpdateService {
       listsDir: refreshed ? aptDir : null,
     );
     final components = <ScxComponentCheck>[
-      for (final pkg in ScxInstallationService.aptPackages)
+      for (final pkg in ScxDetection.aptPackages)
         buildComponent(
           name: pkg,
           installed: dpkgText == null
               ? null
-              : ScxInstallationService.dpkgPackageVersion(dpkgText, pkg),
+              : ScxDetection.dpkgPackageVersion(dpkgText, pkg),
           latest: candidates[pkg],
         ),
     ];
@@ -225,7 +221,7 @@ class ScxUpdateService {
         'Dir::Cache=${listsDir.parent.path}/cache',
       ],
       'policy',
-      ...ScxInstallationService.aptPackages,
+      ...ScxDetection.aptPackages,
     ];
     try {
       final result = await Process.run(
@@ -283,91 +279,18 @@ class ScxUpdateService {
 
   /// 是否存在 cargo 安装的迹象：可执行文件存在，或 cargo 记录里有 scx_*。
   ///
-  /// 应用自身的 cargo 安装以 `--root /usr` 写入 /usr/bin（dpkg 不认领），
+  /// cargo 安装常以 `--root /usr` 写入 /usr/bin（dpkg 不认领），
   /// 因此二进制存在但系统源未安装时按 cargo 处理。
   Future<bool> _hasCargoEvidence() async {
     const binaries = <String>[
-      ...ScxInstallationService.schedulerNames,
-      ...ScxInstallationService.loaderNames,
+      ...ScxDetection.schedulerNames,
+      ...ScxDetection.loaderNames,
     ];
-    if (ScxInstallationService.hasAnyBinary(
-      ScxInstallationService.searchDirs(),
-      binaries,
-    )) {
+    if (ScxDetection.hasAnyBinary(ScxDetection.searchDirs(), binaries)) {
       return true;
     }
     final listed = await _cargoInstallList();
     return listed.keys.any((name) => name.startsWith('scx_'));
-  }
-
-  /// 用户级 cargo 覆盖更新的固定参数（走 rsproxy.cn 国内镜像）。
-  static List<String> cargoForceInstallArgs(Iterable<String> crates) => [
-    'install',
-    '--force',
-    '--config',
-    'source.crates-io.replace-with="rsproxy-sparse"',
-    '--config',
-    'source.rsproxy-sparse.registry="sparse+https://rsproxy.cn/index/"',
-    ...crates,
-  ];
-
-  /// 以当前用户身份覆盖更新用户的 cargo 安装（`cargo install --force`，
-  /// 走国内镜像；无需管理员授权）。
-  ///
-  /// 用于 [ScxUpdateReport.cargoUserLevel] 为 true（~/.cargo 下的安装）
-  /// 的场景；命令输出经 [onLog] 逐行回传。返回 null 表示成功。
-  Future<String?> updateViaCargoUserLevel({
-    required List<String> crates,
-    void Function(String)? onProgress,
-    void Function(String)? onLog,
-  }) async {
-    if (crates.isEmpty) {
-      return null;
-    }
-    final cargo = _findCargo();
-    if (cargo == null) {
-      return '未找到 cargo，无法覆盖更新';
-    }
-    onProgress?.call('正在覆盖更新 ${crates.join('、')}…');
-    Process process;
-    try {
-      process = await Process.start(
-        cargo,
-        cargoForceInstallArgs(crates),
-        environment: {'LC_ALL': 'C'},
-      );
-    } on ProcessException catch (error) {
-      return '无法执行 cargo：${error.message}';
-    }
-    final stdoutDone = process.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen((line) {
-          if (line.trim().isNotEmpty) {
-            onLog?.call(line);
-          }
-        })
-        .asFuture<void>();
-    final stderrDone = process.stderr
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen((line) {
-          if (line.trim().isNotEmpty) {
-            onLog?.call(line);
-          }
-        })
-        .asFuture<void>();
-    int code;
-    try {
-      code = await process.exitCode.timeout(_cargoUpdateTimeout);
-      await Future.wait([stdoutDone, stderrDone]);
-    } on TimeoutException {
-      process.kill();
-      return 'cargo 覆盖更新超时';
-    } catch (error) {
-      return 'cargo 覆盖更新失败：$error';
-    }
-    return code == 0 ? null : 'cargo 覆盖更新失败（退出码 $code）';
   }
 
   Future<Map<String, String>> _cargoInstallList() async {
@@ -411,7 +334,7 @@ class ScxUpdateService {
     return null;
   }
 
-  /// 尝试用二进制 `--version` 读取版本（应用自身的 cargo 安装场景）。
+  /// 尝试用二进制 `--version` 读取版本（系统级 cargo 安装场景）。
   Future<Map<String, String>> _binaryVersions(List<String> names) async {
     final result = <String, String>{};
     for (final name in names) {
@@ -435,7 +358,7 @@ class ScxUpdateService {
   }
 
   static String? _findBinary(String name) {
-    for (final dir in ScxInstallationService.searchDirs()) {
+    for (final dir in ScxDetection.searchDirs()) {
       final path = '$dir/$name';
       if (File(path).existsSync()) {
         return path;
@@ -493,7 +416,7 @@ class ScxUpdateService {
 
   Future<String?> _readDpkgStatus() async {
     try {
-      return await File(ScxInstallationService.dpkgStatusPath).readAsString();
+      return await File(ScxDetection.dpkgStatusPath).readAsString();
     } on FileSystemException {
       return null;
     }

@@ -4,7 +4,6 @@ import 'package:get/get.dart';
 
 import '../backend/app_state.dart';
 import '../pages/home/home_controller.dart';
-import '../pages/install/scx_install_controller.dart';
 import '../pages/schedulers/schedulers_controller.dart';
 import '../pages/settings/widgets/default_sched_controller.dart';
 import '../pages/update/update_controller.dart';
@@ -19,10 +18,6 @@ class AppBindings extends Bindings {
         ? Get.find<ScxAppState>()
         : Get.put<ScxAppState>(ScxAppState(), permanent: true);
     Get.put<HomeController>(HomeController(), permanent: true);
-    Get.put<ScxInstallController>(
-      ScxInstallController(appState),
-      permanent: true,
-    );
     Get.put<SchedulersController>(
       SchedulersController(appState),
       permanent: true,

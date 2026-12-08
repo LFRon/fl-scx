@@ -13,8 +13,7 @@ import 'models/scx_snapshot.dart';
 import 'system/privileged_file_writer.dart';
 import 'system/privileged_helper.dart';
 import 'system/scx_control_service.dart';
-import 'system/scx_installation.dart';
-import 'system/scx_update_service.dart';
+import 'system/scx_detection.dart';
 import 'system/systemd_controller.dart';
 
 /// 后端聚合状态：负责采集 scx / scx_loader / 内核 / systemd 信息，
@@ -35,8 +34,6 @@ class ScxAppState extends GetxController {
     SystemdController? systemd,
     LoaderConfig? config,
     ScxControlService? control,
-    ScxInstallationService? installation,
-    ScxUpdateService? update,
   }) {
     final loader = client ?? ScxLoaderClient();
     final privileged = helper ?? PrivilegedHelper();
@@ -49,9 +46,6 @@ class ScxAppState extends GetxController {
           config ??
           LoaderConfig(writer: PrivilegedFileWriter(helper: privileged)),
       control: control ?? ScxControlService(dbus: loader, helper: privileged),
-      installation:
-          installation ?? ScxInstallationService(helper: privileged),
-      update: update ?? ScxUpdateService(),
     );
   }
 
@@ -62,8 +56,6 @@ class ScxAppState extends GetxController {
     required this._systemd,
     required this._config,
     required this._control,
-    required this._installation,
-    required this._update,
   });
 
   /// 单次后端读取的超时时间。
@@ -93,8 +85,6 @@ class ScxAppState extends GetxController {
   final SystemdController _systemd;
   final LoaderConfig _config;
   final ScxControlService _control;
-  final ScxInstallationService _installation;
-  final ScxUpdateService _update;
   Timer? _refreshTimer;
 
   /// 最近一次刷新得到的系统快照。
@@ -222,9 +212,13 @@ class ScxAppState extends GetxController {
       var supported = const <String>[];
 
       try {
-        currentScheduler = await _client.currentScheduler().timeout(_readTimeout);
+        currentScheduler = await _client.currentScheduler().timeout(
+          _readTimeout,
+        );
         currentMode = await _client.currentMode().timeout(_readTimeout);
-        currentArgs = await _client.currentSchedulerArgs().timeout(_readTimeout);
+        currentArgs = await _client.currentSchedulerArgs().timeout(
+          _readTimeout,
+        );
         supported = await _client.supportedSchedulers().timeout(_readTimeout);
       } on ScxBackendException catch (error) {
         daemonAvailable = false;
@@ -254,7 +248,7 @@ class ScxAppState extends GetxController {
         snapshot.value = next;
       }
       // 统一的安装状态开关：scx-loader 可用且存在调度器二进制。
-      scxInstalled.value = ScxInstallationService.isInstalled(
+      scxInstalled.value = ScxDetection.isInstalled(
         daemonAvailable: daemonAvailable,
       );
       // 若已有支持列表而部分调度器信息尚未缓存（如守护进程后启动），
@@ -301,7 +295,10 @@ class ScxAppState extends GetxController {
     bool force = false,
   }) async {
     final existing = schedulerInfos[scheduler];
-    if (!force && existing != null && !existing.loading && existing.error == null) {
+    if (!force &&
+        existing != null &&
+        !existing.loading &&
+        existing.error == null) {
       return;
     }
     // 已在加载中：等待同一个在途请求，保证调用方（如启动预加载）
@@ -364,8 +361,11 @@ class ScxAppState extends GetxController {
         : SchedulerOperation.start;
     return _runSchedulerOperation(
       operation,
-      action: () =>
-          _control.switchScheduler(scheduler: scheduler, mode: mode, args: args),
+      action: () => _control.switchScheduler(
+        scheduler: scheduler,
+        mode: mode,
+        args: args,
+      ),
       settled: (ops) => kernelOpsMatches(ops, scheduler),
     );
   }
@@ -389,35 +389,6 @@ class ScxAppState extends GetxController {
   // 配置 / systemd 命令（管理员会话）
   // ---------------------------------------------------------------------------
 
-  /// 安装 scx 与 scx-loader（软件源或 cargo 编译），经管理员会话执行。
-  ///
-  /// 安装各阶段文本通过 [onProgress] 回调、命令输出通过 [onLog]
-  /// 逐行回调（供安装日志对话框展示）；完成后统一刷新快照，
-  /// [scxInstalled] 随之更新。返回 null 表示成功。
-  Future<String?> installScx(
-    ScxInstallMethod method, {
-    void Function(String)? onProgress,
-    void Function(String)? onLog,
-  }) => _execute(
-    () => method == ScxInstallMethod.apt
-        ? _installation.installViaApt(onProgress: onProgress, onLog: onLog)
-        : _installation.installViaCargo(onProgress: onProgress, onLog: onLog),
-  );
-
-  /// 用户级 cargo 覆盖更新（无需管理员授权，走国内镜像）；
-  /// 输出经 [onLog] 逐行回传。返回 null 表示成功。
-  Future<String?> updateUserLevelCargo(
-    List<String> crates, {
-    void Function(String)? onProgress,
-    void Function(String)? onLog,
-  }) => _execute(
-    () => _update.updateViaCargoUserLevel(
-      crates: crates,
-      onProgress: onProgress,
-      onLog: onLog,
-    ),
-  );
-
   /// 将 [scheduler] + [mode] 写入 scx_loader 配置文件作为开机默认；
   /// [args] 非空时一并写入所选模式的参数数组，使开机同样携带生效。
   Future<String?> saveDefaultScheduler({
@@ -425,11 +396,7 @@ class ScxAppState extends GetxController {
     required SchedMode mode,
     List<String> args = const <String>[],
   }) => _execute(
-    () => _config.writeDefaults(
-      scheduler: scheduler,
-      mode: mode,
-      args: args,
-    ),
+    () => _config.writeDefaults(scheduler: scheduler, mode: mode, args: args),
   );
 
   /// 启用/禁用 scx_loader 服务开机自启。

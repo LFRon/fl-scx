@@ -70,7 +70,7 @@ class HomePage extends GetView<ScxAppState> {
           2 when scxInstalled => const SettingsPage(),
           3 when scxInstalled => const UpdatePage(),
           4 => const AboutPage(),
-          // 未安装时隐藏条目的索引不可达，兜底回到概览（安装引导页）。
+          // 未安装时隐藏条目的索引不可达，兜底回到概览（未安装提示页）。
           _ => const OverviewPage(),
         },
       );

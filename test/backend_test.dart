@@ -9,7 +9,7 @@ import 'package:fl_scx/backend/models/scx_snapshot.dart';
 import 'package:fl_scx/backend/system/distro_info.dart';
 import 'package:fl_scx/backend/system/privileged_helper.dart';
 import 'package:fl_scx/backend/system/scx_control_service.dart';
-import 'package:fl_scx/backend/system/scx_installation.dart';
+import 'package:fl_scx/backend/system/scx_detection.dart';
 import 'package:fl_scx/backend/system/scx_update_service.dart';
 import 'package:fl_scx/backend/system/systemd_controller.dart';
 
@@ -91,10 +91,7 @@ void main() {
 
   group('内核 ops 名称', () {
     test('shortKernelOpsName 处理版本三元组/完整名/裸名', () {
-      expect(
-        shortKernelOpsName('lavd_1.1.3_x86_64_unknown_linux_gnu'),
-        'lavd',
-      );
+      expect(shortKernelOpsName('lavd_1.1.3_x86_64_unknown_linux_gnu'), 'lavd');
       expect(shortKernelOpsName('scx_lavd'), 'lavd');
       expect(shortKernelOpsName('lavd'), 'lavd');
       expect(shortKernelOpsName('lavd-1.1.3'), 'lavd');
@@ -110,10 +107,7 @@ void main() {
       expect(kernelOpsMatches('lavd', 'scx_lavd'), isTrue);
       expect(kernelOpsMatches('scx-lavd-1.1.3', 'scx_lavd'), isTrue);
       expect(kernelOpsMatches('lavd1.1.3', 'scx_lavd'), isTrue);
-      expect(
-        kernelOpsMatches('bpfland_1.1.3_x86_64', 'scx_lavd'),
-        isFalse,
-      );
+      expect(kernelOpsMatches('bpfland_1.1.3_x86_64', 'scx_lavd'), isFalse);
       expect(kernelOpsMatches('', 'scx_lavd'), isFalse);
       expect(kernelOpsMatches('lavdx_1.1.3', 'scx_lavd'), isFalse);
       expect(kernelOpsMatches('lavd_1.1.3', 'scx_lavdx'), isFalse);
@@ -332,28 +326,6 @@ auto_mode = ["--autopilot"]
       expect(DistroInfo.parseOsReleaseId('NAME=Deepin\n'), isNull);
     });
 
-    test('containsBetterDeepinRepo 匹配两个已知源', () {
-      expect(
-        DistroInfo.containsBetterDeepinRepo(
-          'deb [trusted=yes] '
-          'https://obsci.odata.cc/Better-Deepin-REPO/Deepin_25/ ./',
-        ),
-        isTrue,
-      );
-      expect(
-        DistroInfo.containsBetterDeepinRepo(
-          'deb https://repo.odata.cc/deepin25/ Deepin_25 main',
-        ),
-        isTrue,
-      );
-      expect(
-        DistroInfo.containsBetterDeepinRepo(
-          'deb https://deb.debian.org/debian bookworm main',
-        ),
-        isFalse,
-      );
-    });
-
     test('aptCheckSupportedForId 仅支持 Ubuntu/Debian/deepin', () {
       expect(DistroInfo.aptCheckSupportedForId('deepin'), isTrue);
       expect(DistroInfo.aptCheckSupportedForId('ubuntu'), isTrue);
@@ -366,88 +338,66 @@ auto_mode = ["--autopilot"]
     });
   });
 
-  group('ScxInstallationService', () {
-    test('rustcSatisfies 版本比较以 1.95 为界', () {
-      expect(
-        ScxInstallationService.rustcSatisfies(
-          'rustc 1.95.0 (59807616e 2026-06-01)',
-        ),
-        isTrue,
-      );
-      expect(ScxInstallationService.rustcSatisfies('rustc 1.96.0-nightly'), isTrue);
-      expect(ScxInstallationService.rustcSatisfies('rustc 2.0.0'), isTrue);
-      expect(
-        ScxInstallationService.rustcSatisfies(
-          'rustc 1.94.1 (e408947bf 2026-01-01)',
-        ),
-        isFalse,
-      );
-      expect(ScxInstallationService.rustcSatisfies('未找到'), isFalse);
-    });
-
+  group('ScxDetection', () {
     test('isInstalled 需要 scx-loader 与至少一个调度器', () async {
-      final dir = await Directory.systemTemp.createTemp('fl_scx_install_test');
+      final dir = await Directory.systemTemp.createTemp('fl_scx_detect_test');
       addTearDown(() => dir.delete(recursive: true));
       final bin = Directory('${dir.path}/bin')..createSync();
       final dirs = [bin.path];
 
       // 什么都没有：未安装。
       expect(
-        ScxInstallationService.isInstalled(daemonAvailable: false, dirs: dirs),
+        ScxDetection.isInstalled(daemonAvailable: false, dirs: dirs),
         isFalse,
       );
       // 只有 scxctl：仍视为未安装（缺少调度器）。
       File('${bin.path}/scxctl').writeAsStringSync('');
       expect(
-        ScxInstallationService.isInstalled(daemonAvailable: false, dirs: dirs),
+        ScxDetection.isInstalled(daemonAvailable: false, dirs: dirs),
         isFalse,
       );
       // 有调度器二进制但 D-Bus 不可用：已安装（文件存在）。
       File('${bin.path}/scx_lavd').writeAsStringSync('');
       expect(
-        ScxInstallationService.isInstalled(daemonAvailable: false, dirs: dirs),
+        ScxDetection.isInstalled(daemonAvailable: false, dirs: dirs),
         isTrue,
       );
       // D-Bus 可用时即使目录为空也视为已安装 loader 侧（需有调度器）。
       final empty = Directory('${dir.path}/empty')..createSync();
       expect(
-        ScxInstallationService.isInstalled(
-          daemonAvailable: true,
-          dirs: [empty.path],
-        ),
+        ScxDetection.isInstalled(daemonAvailable: true, dirs: [empty.path]),
         isFalse,
       );
+    });
+
+    test('兼容 1.2.x 新增调度器名', () {
+      expect(ScxDetection.schedulerNames, contains('scx_eevdf'));
+      expect(ScxDetection.schedulerNames, contains('scx_rvtime'));
     });
   });
 
   group('ProtocolLineSplitter', () {
-    test('仅按 \\n 断行：dpkg 的 \\r 进度不会被拆成多行', () async {
-      final lines = await Stream.fromIterable([
-        'LOG (正在读取数据库 ... 5%\r',
-        '(正在读取数据库 ... 10%\r\n',
-        'OK\n',
-      ]).transform(const ProtocolLineSplitter()).toList();
-      expect(lines, [
-        'LOG (正在读取数据库 ... 5%\r(正在读取数据库 ... 10%',
-        'OK',
-      ]);
+    test('仅按 \\n 断行：输出中的 \\r 不会被拆成多行', () async {
+      final lines = await Stream.fromIterable(['进度 5%\r', '进度 10%\r\n', 'OK\n'])
+          .transform(const ProtocolLineSplitter())
+          .toList();
+      expect(lines, ['进度 5%\r进度 10%', 'OK']);
     });
 
     test('跨块拼行、CRLF 去除与末尾残留输出', () async {
-      final lines = await Stream.fromIterable([
-        'READY\nLO',
-        'G hi\r\nOK',
-      ]).transform(const ProtocolLineSplitter()).toList();
-      expect(lines, ['READY', 'LOG hi', 'OK']);
+      final lines = await Stream.fromIterable(['READY\nmes', 'sage\r\nOK'])
+          .transform(const ProtocolLineSplitter())
+          .toList();
+      expect(lines, ['READY', 'message', 'OK']);
 
-      final tail = await Stream.fromIterable([
-        'LOG tail',
-      ]).transform(const ProtocolLineSplitter()).toList();
-      expect(tail, ['LOG tail']);
+      final tail = await Stream.fromIterable(['tail'])
+          .transform(const ProtocolLineSplitter())
+          .toList();
+      expect(tail, ['tail']);
     });
   });
 
-  group('ScxInstallationService 安装核验', () {
+  group('ScxDetection dpkg 状态', () {
     test('dpkgPackageInstalled 解析安装状态', () {
       const status = '''
 Package: scx-scheds
@@ -461,45 +411,10 @@ Version: 1.1.3-1
 Package: other
 Status: install ok installed
 ''';
-      expect(
-        ScxInstallationService.dpkgPackageInstalled(status, 'scx-scheds'),
-        isTrue,
-      );
-      expect(
-        ScxInstallationService.dpkgPackageInstalled(status, 'scx-loader'),
-        isFalse,
-      );
-      expect(
-        ScxInstallationService.dpkgPackageInstalled(status, 'other'),
-        isTrue,
-      );
-      expect(
-        ScxInstallationService.dpkgPackageInstalled(status, 'missing'),
-        isFalse,
-      );
-    });
-
-    test('allBinariesPresent 要求全部存在', () async {
-      final dir = await Directory.systemTemp.createTemp('fl_scx_bin_test');
-      addTearDown(() => dir.delete(recursive: true));
-      File('${dir.path}/scxctl').writeAsStringSync('');
-      expect(
-        ScxInstallationService.allBinariesPresent([dir.path], ['scxctl']),
-        isTrue,
-      );
-      expect(
-        ScxInstallationService.allBinariesPresent([
-          dir.path,
-        ], ['scxctl', 'scx_loader']),
-        isFalse,
-      );
-      File('${dir.path}/scx_loader').writeAsStringSync('');
-      expect(
-        ScxInstallationService.allBinariesPresent([
-          dir.path,
-        ], ['scxctl', 'scx_loader']),
-        isTrue,
-      );
+      expect(ScxDetection.dpkgPackageInstalled(status, 'scx-scheds'), isTrue);
+      expect(ScxDetection.dpkgPackageInstalled(status, 'scx-loader'), isFalse);
+      expect(ScxDetection.dpkgPackageInstalled(status, 'other'), isTrue);
+      expect(ScxDetection.dpkgPackageInstalled(status, 'missing'), isFalse);
     });
   });
 
@@ -567,23 +482,6 @@ Status: install ok installed
       );
     });
 
-    test('cargoForceInstallArgs 走 rsproxy 镜像强制覆盖', () {
-      final args = ScxUpdateService.cargoForceInstallArgs([
-        'scx_loader',
-        'scxctl',
-      ]);
-      expect(args.take(2), ['install', '--force']);
-      expect(args, contains('source.crates-io.replace-with="rsproxy-sparse"'));
-      expect(
-        args,
-        contains(
-          'source.rsproxy-sparse.registry='
-          '"sparse+https://rsproxy.cn/index/"',
-        ),
-      );
-      expect(args.sublist(args.length - 2), ['scx_loader', 'scxctl']);
-    });
-
     test('hasUpdate 反映组件状态', () {
       const outdated = ScxUpdateReport(
         setup: ScxSetupKind.cargo,
@@ -614,17 +512,11 @@ Status: install ok installed
 
     test('dpkgPackageVersion 读取已安装版本', () {
       expect(
-        ScxInstallationService.dpkgPackageVersion(dpkgStatus, 'scx-scheds'),
+        ScxDetection.dpkgPackageVersion(dpkgStatus, 'scx-scheds'),
         '1.1.3-2',
       );
-      expect(
-        ScxInstallationService.dpkgPackageVersion(dpkgStatus, 'scx-loader'),
-        isNull,
-      );
-      expect(
-        ScxInstallationService.dpkgPackageVersion(dpkgStatus, 'missing'),
-        isNull,
-      );
+      expect(ScxDetection.dpkgPackageVersion(dpkgStatus, 'scx-loader'), isNull);
+      expect(ScxDetection.dpkgPackageVersion(dpkgStatus, 'missing'), isNull);
     });
 
     test('compareScxVersions 兼容打包版本与 crate 版本', () {
